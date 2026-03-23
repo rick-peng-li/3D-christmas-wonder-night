@@ -166,7 +166,13 @@
 
         // Helper to handle selective bloom
         function render() {
-            renderer.render(scene, camera);
+            // Render bloom effect
+            scene.traverse(darkenNonBloomed);
+            bloomComposer.render();
+            scene.traverse(restoreMaterial);
+            
+            // Render final composition with bloom
+            finalComposer.render();
         }
 
         function darkenNonBloomed( obj ) {
@@ -215,8 +221,79 @@
         // Geometries
         const sphereGeo = new THREE.SphereGeometry(0.3, 16, 16);
         const boxGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
-        // candyCaneGeo is defined below with texture
+        const cylinderGeo = new THREE.CylinderGeometry(0.1, 0.1, 1.2, 8); // For candy cane
+        const torusGeo = new THREE.TorusGeometry(0.3, 0.1, 8, 16); // For candy cane hook
+        const starGeo = new THREE.IcosahedronGeometry(0.5, 0); // For stars
         const planeGeo = new THREE.PlaneGeometry(1.5, 1.5); // For photos
+        
+        // Create candy cane material with stripes
+        function createCandyCaneMaterial() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            
+            // Draw stripes
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, 64, 256);
+            ctx.fillStyle = '#B01B2E';
+            
+            for (let i = 0; i < 8; i++) {
+                ctx.fillRect(0, i * 32, 64, 16);
+            }
+            
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.wrapS = THREE.RepeatWrapping;
+            texture.wrapT = THREE.RepeatWrapping;
+            texture.repeat.set(1, 3);
+            
+            return new THREE.MeshStandardMaterial({ 
+                map: texture, 
+                roughness: 0.5, 
+                metalness: 0.3 
+            });
+        }
+        
+        const candyCaneMat = createCandyCaneMaterial();
+        
+        // Create big star for tree top
+        function createBigStar() {
+            const starGroup = new THREE.Group();
+            
+            // Main star
+            const starGeometry = new THREE.IcosahedronGeometry(1.2, 0);
+            const starMaterial = new THREE.MeshStandardMaterial({ 
+                color: COLORS.GOLD, 
+                roughness: 0.1, 
+                metalness: 0.9,
+                emissive: COLORS.GOLD,
+                emissiveIntensity: 1.5
+            });
+            const star = new THREE.Mesh(starGeometry, starMaterial);
+            star.layers.enable(BLOOM_SCENE);
+            starGroup.add(star);
+            
+            // Add some smaller stars around
+            const smallStarGeo = new THREE.IcosahedronGeometry(0.3, 0);
+            for (let i = 0; i < 5; i++) {
+                const smallStar = new THREE.Mesh(smallStarGeo, starMaterial);
+                const angle = (i / 5) * Math.PI * 2;
+                smallStar.position.set(
+                    Math.cos(angle) * 1.8,
+                    Math.sin(angle) * 1.8,
+                    0
+                );
+                smallStar.scale.setScalar(0.5 + Math.random() * 0.5);
+                smallStar.layers.enable(BLOOM_SCENE);
+                starGroup.add(smallStar);
+            }
+            
+            starGroup.position.y = 8; // Position at tree top
+            starGroup.userData.isStar = true;
+            return starGroup;
+        }
+        
+        let bigStar = null;
         
         // Materials
         const greenMat = new THREE.MeshStandardMaterial({ color: COLORS.GREEN, roughness: 0.8, metalness: 0.1 });
@@ -229,6 +306,26 @@
 
         let userPhotos = [];
 
+        // Create candy cane (cylinder + torus hook)
+        function createCandyCane() {
+            const caneGroup = new THREE.Group();
+            
+            // Main cane stem
+            const cane = new THREE.Mesh(cylinderGeo, candyCaneMat);
+            cane.position.y = -0.1;
+            caneGroup.add(cane);
+            
+            // Cane hook
+            const hook = new THREE.Mesh(torusGeo, candyCaneMat);
+            hook.rotation.x = Math.PI / 2;
+            hook.rotation.z = Math.PI / 2;
+            hook.position.y = 0.5;
+            hook.position.x = 0.3;
+            caneGroup.add(hook);
+            
+            return caneGroup;
+        }
+        
         // Helper: Create Object
         function createObject(index, isPhotoOverride = false) {
             let mesh;
@@ -240,18 +337,30 @@
                  mesh.userData.isPhoto = true;
                  mesh.userData.photoIndex = index; 
                  mesh.layers.set(PHOTO_LAYER);
-            } else if (type < 0.3) {
+            } else if (type < 0.2) {
                 // Sphere (Ornament)
                 mesh = new THREE.Mesh(sphereGeo, Math.random() > 0.5 ? goldMat : redMat);
                 mesh.layers.enable(BLOOM_SCENE); // Enable bloom
-            } else if (type < 0.6) {
+            } else if (type < 0.4) {
                 // Box (Gift/Block)
                 mesh = new THREE.Mesh(boxGeo, greenMat);
                 mesh.layers.enable(BLOOM_SCENE); // Enable bloom
+            } else if (type < 0.55) {
+                // Candy Cane
+                mesh = createCandyCane();
+                // Enable bloom for all children
+                mesh.traverse((child) => {
+                    if (child.isMesh) {
+                        child.layers.enable(BLOOM_SCENE);
+                    }
+                });
+            } else if (type < 0.7) {
+                // Star
+                mesh = new THREE.Mesh(starGeo, goldMat.clone());
+                mesh.layers.enable(BLOOM_SCENE); // Enable bloom
             } else {
-                // Default random filler - make it a box or sphere instead of placeholder photo
-                // to ensure we only have uploaded photos when they are uploaded
-                mesh = new THREE.Mesh(boxGeo, greenMat);
+                // Default random filler - small sphere
+                mesh = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), Math.random() > 0.5 ? redMat : greenMat);
                 mesh.layers.enable(BLOOM_SCENE); // Enable bloom
             }
             
@@ -270,6 +379,10 @@
         for (let i = 0; i < objectCount; i++) {
             createObject(i);
         }
+        
+        // Add big star at tree top
+        bigStar = createBigStar();
+        group.add(bigStar);
 
         // --- Calculate Target Positions ---
 
@@ -297,22 +410,63 @@
             }
         }
 
-        // 2. Dispersed (Sphere/Cloud)
+        // 2. Dispersed (Sphere/Cloud) - with palm tracking support
+        let dispersedBasePositions = []; // Store base positions for palm tracking
+        
         function calculateDispersedTargets() {
             targets.dispersed = [];
+            dispersedBasePositions = [];
             const currentCount = objects.length;
             for (let i = 0; i < currentCount; i++) {
                 const target = new THREE.Object3D();
+                const basePos = new THREE.Vector3(
+                    Math.random() * 40 - 20,
+                    Math.random() * 40 - 20,
+                    Math.random() * 40 - 20
+                );
                 
-                target.position.x = Math.random() * 40 - 20;
-                target.position.y = Math.random() * 40 - 20;
-                target.position.z = Math.random() * 40 - 20;
+                target.position.copy(basePos);
+                dispersedBasePositions.push(basePos.clone());
                 
                 target.rotation.x = Math.random() * 2 * Math.PI;
                 target.rotation.y = Math.random() * 2 * Math.PI;
                 target.scale.set(1, 1, 1);
                 
                 targets.dispersed.push(target);
+            }
+        }
+        
+        let smoothedPalmX = 0; // Smoothed palm X position
+        let baseRotation = 0; // Base rotation reference
+        
+        // Update group rotation based on palm X position
+        function updateRotationWithPalm() {
+            if (hasActiveHand) {
+                // Smooth the palm position
+                smoothedPalmX = smoothedPalmX * 0.8 + palmPosition.x * 0.2;
+                
+                // Palm position DIRECTLY maps to rotation
+                // Palm at CENTER (smoothedPalmX = 0) -> rotation = baseRotation
+                // Palm at LEFT (smoothedPalmX = 1) -> rotate LEFT (positive Y)
+                // Palm at RIGHT (smoothedPalmX = -1) -> rotate RIGHT (negative Y)
+                const rotationRange = Math.PI; // 180 degrees total range
+                const targetRotation = baseRotation + smoothedPalmX * rotationRange * 0.5;
+                
+                // Smoothly apply rotation
+                group.rotation.y = group.rotation.y * 0.9 + targetRotation * 0.1;
+                groupRotation = group.rotation.y;
+            } else {
+                // No hand detected, save rotation as new base
+                baseRotation = group.rotation.y;
+                smoothedPalmX = 0;
+            }
+            
+            // Also update big star position to follow the rotation
+            if (bigStar && currentState === STATE.DISPERSED) {
+                const starRadius = 12;
+                bigStar.position.x = Math.cos(groupRotation + Math.PI/2) * starRadius;
+                bigStar.position.z = Math.sin(groupRotation + Math.PI/2) * starRadius;
+                bigStar.position.y = 5 + (hasActiveHand ? palmPosition.y * 2 : 0);
             }
         }
 
@@ -326,34 +480,40 @@
             // Filter only photo objects
             const photoIndices = objects.map((o, i) => o.userData.isPhoto ? i : -1).filter(i => i !== -1);
             
-            let targetIndex = 0;
-            
-            if (photoIndices.length > 0) {
-                // Try to pick a different photo than last time
-                let availableIndices = photoIndices;
-                if (photoIndices.length > 1 && lastSelectedPhotoIndex !== -1) {
-                    availableIndices = photoIndices.filter(i => i !== lastSelectedPhotoIndex);
+            // If no photos uploaded, don't show photo state
+            // Just keep current state or show message
+            if (photoIndices.length === 0) {
+                // No photos, revert to dispersed
+                for (let i = 0; i < currentCount; i++) {
+                    const target = new THREE.Object3D();
+                    const dispersedTarget = targets.dispersed[i];
+                    if (dispersedTarget) {
+                        target.position.copy(dispersedTarget.position);
+                        target.rotation.copy(dispersedTarget.rotation);
+                        target.scale.copy(dispersedTarget.scale);
+                    }
+                    targets.photo.push(target);
                 }
-                targetIndex = availableIndices[Math.floor(Math.random() * availableIndices.length)];
-                lastSelectedPhotoIndex = targetIndex;
-            } else {
-                // No photos uploaded, just pick random object
-                targetIndex = Math.floor(Math.random() * currentCount);
+                return;
             }
+            
+            // Pick a random photo (different from last time if possible)
+            let availableIndices = photoIndices;
+            if (photoIndices.length > 1 && lastSelectedPhotoIndex !== -1) {
+                availableIndices = photoIndices.filter(i => i !== lastSelectedPhotoIndex);
+            }
+            const targetIndex = availableIndices[Math.floor(Math.random() * availableIndices.length)];
+            lastSelectedPhotoIndex = targetIndex;
 
             // Calculate inverse rotation to keep photo facing camera regardless of group rotation
-            // We want the photo to be at World Position (0, 0, 20)
             const inverseAngle = -group.rotation.y;
 
             for (let i = 0; i < currentCount; i++) {
                 const target = new THREE.Object3D();
+                const obj = objects[i];
                 
-                if (i === targetIndex) {
+                if (i === targetIndex && obj.userData.isPhoto) {
                     // Center and Enlarge ONLY the selected photo
-                    // Calculate local position that results in World (0, 0, 20)
-                    // x' = x*cos(a) + z*sin(a)
-                    // z' = -x*sin(a) + z*cos(a)
-                    // with world x=0, z=18 (Distance 6 from camera at 24)
                     target.position.x = 18 * Math.sin(inverseAngle);
                     target.position.y = 0;
                     target.position.z = 18 * Math.cos(inverseAngle);
@@ -362,13 +522,16 @@
                     target.rotation.set(0, inverseAngle, 0); 
                     
                     // Smart Scale Calculation to fit screen
-                    // Visible height at z=18 (dist=6) is approx 7 units.
-                    // Base height is 1.5. Max scale approx 4.5.
-                    // Check aspect ratio to ensure it fits width too.
                     let scale = 3.5; // Default safe scale
                     
-                    if (objects[i].userData.isPhoto && objects[i].geometry && objects[i].geometry.parameters) {
-                        const params = objects[i].geometry.parameters;
+                    // Get the photo mesh from the group (first child is the photo plane)
+                    let photoMesh = obj;
+                    if (obj.userData.photoMesh) {
+                        photoMesh = obj.userData.photoMesh;
+                    }
+                    
+                    if (photoMesh.geometry && photoMesh.geometry.parameters) {
+                        const params = photoMesh.geometry.parameters;
                         const aspect = params.width / params.height;
                         const screenAspect = camera.aspect;
                         
@@ -383,19 +546,21 @@
                         const scaleW = maxW / params.width;
                         
                         scale = Math.min(scaleH, scaleW);
-                    } else {
-                        // For non-photo objects (spheres/boxes), keep a standard size
-                        scale = 3.0;
                     }
                     
                     target.scale.set(scale, scale, scale);
                 } else {
-                    // Keep background items in their ORIGINAL dispersed positions
+                    // Non-photo objects stay in background - keep them small
                     const dispersedTarget = targets.dispersed[i];
                     if (dispersedTarget) {
                         target.position.copy(dispersedTarget.position);
                         target.rotation.copy(dispersedTarget.rotation);
-                        target.scale.copy(dispersedTarget.scale);
+                        // Keep non-photo objects small in photo mode
+                        if (!obj.userData.isPhoto) {
+                            target.scale.set(0.5, 0.5, 0.5); // Reduce size of non-photo objects
+                        } else {
+                            target.scale.copy(dispersedTarget.scale);
+                        }
                     } else {
                          target.position.set(0,0,-50);
                          target.scale.set(1,1,1);
@@ -412,6 +577,13 @@
         // --- Transition Logic ---
         function transitionTo(state, duration = 2000) {
             if (currentState === state && !isTransitioning) return;
+            
+            // When entering dispersed state, set base rotation to current rotation
+            if (state === STATE.DISPERSED) {
+                baseRotation = group.rotation.y;
+                smoothedPalmX = 0; // Reset palm tracking
+            }
+            
             currentState = state;
             isTransitioning = true;
             
@@ -427,6 +599,39 @@
             // For better quality, use TWEEN (omitted to save imports, using custom lerp)
         }
 
+        // Create glow effect for photos
+        function createPhotoGlow(width, height) {
+            const glowGroup = new THREE.Group();
+            
+            // Create a slightly larger plane behind the photo for glow
+            const glowGeo = new THREE.PlaneGeometry(width * 1.15, height * 1.15);
+            const glowMat = new THREE.MeshBasicMaterial({
+                color: COLORS.GOLD,
+                transparent: true,
+                opacity: 0.6,
+                side: THREE.DoubleSide
+            });
+            const glow = new THREE.Mesh(glowGeo, glowMat);
+            glow.position.z = -0.1;
+            glow.layers.enable(BLOOM_SCENE);
+            glowGroup.add(glow);
+            
+            // Add a thinner border
+            const borderGeo = new THREE.PlaneGeometry(width * 1.05, height * 1.05);
+            const borderMat = new THREE.MeshBasicMaterial({
+                color: COLORS.WHITE,
+                transparent: true,
+                opacity: 0.3,
+                side: THREE.DoubleSide
+            });
+            const border = new THREE.Mesh(borderGeo, borderMat);
+            border.position.z = -0.05;
+            border.layers.enable(BLOOM_SCENE);
+            glowGroup.add(border);
+            
+            return glowGroup;
+        }
+        
         // --- Interaction: Photo Upload ---
         document.getElementById('file-input').addEventListener('change', (e) => {
             const files = e.target.files;
@@ -438,8 +643,9 @@
             // Remove existing photo meshes from scene and array
             // We iterate backwards to safely splice
             for (let i = objects.length - 1; i >= 0; i--) {
-                if (objects[i].userData.isPhoto) {
-                    group.remove(objects[i]);
+                const obj = objects[i];
+                if (obj.userData.isPhoto) {
+                    group.remove(obj);
                     objects.splice(i, 1);
                 }
             }
@@ -454,34 +660,52 @@
                     texture.colorSpace = THREE.SRGBColorSpace;
                     userPhotos.push(texture);
                     
-                    // Create new mesh for this photo
-                    // Use MeshBasicMaterial to avoid bloom/lighting issues (keep it clear)
-                    // toneMapped: false is crucial to prevent the image from looking washed out or foggy in HDR
-                    const mat = new THREE.MeshBasicMaterial({ 
-                        map: texture, 
-                        side: THREE.DoubleSide,
-                        toneMapped: false 
-                    });
-                    
                     // Adjust aspect ratio
                     const aspectRatio = texture.image.width / texture.image.height;
                     // Use original aspect ratio, base height 1.5
-                    const photoGeo = new THREE.PlaneGeometry(1.5 * aspectRatio, 1.5);
+                    const baseHeight = 1.5;
+                    const baseWidth = 1.5 * aspectRatio;
+                    const photoGeo = new THREE.PlaneGeometry(baseWidth, baseHeight);
                     
-                    const mesh = new THREE.Mesh(photoGeo, mat);
-                    mesh.userData.isPhoto = true;
-                    mesh.userData.photoIndex = index;
-                    mesh.layers.set(PHOTO_LAYER);
+                    // Create photo material with subtle glow effect
+                    const mat = new THREE.MeshStandardMaterial({ 
+                        map: texture, 
+                        side: THREE.DoubleSide,
+                        toneMapped: false,
+                        emissive: COLORS.WHITE,
+                        emissiveIntensity: 0.1
+                    });
+                    
+                    const photoMesh = new THREE.Mesh(photoGeo, mat);
+                    photoMesh.userData.isPhoto = true;
+                    photoMesh.userData.photoIndex = index;
+                    photoMesh.layers.set(PHOTO_LAYER);
+                    
+                    // Create glow effect group
+                    const photoGroup = new THREE.Group();
+                    photoGroup.add(photoMesh);
+                    
+                    // Add glow effect
+                    const glow = createPhotoGlow(baseWidth, baseHeight);
+                    photoGroup.add(glow);
+                    
+                    // Copy userData to group
+                    photoGroup.userData = { 
+                        isPhoto: true, 
+                        photoIndex: index,
+                        photoMesh: photoMesh
+                    };
+                    photoGroup.layers.set(PHOTO_LAYER);
                     
                     // Random start pos
-                    mesh.position.x = Math.random() * 100 - 50;
-                    mesh.position.y = Math.random() * 100 - 50;
-                    mesh.position.z = Math.random() * 100 - 50;
-                    mesh.rotation.x = Math.random() * 2 * Math.PI;
-                    mesh.rotation.y = Math.random() * 2 * Math.PI;
+                    photoGroup.position.x = Math.random() * 100 - 50;
+                    photoGroup.position.y = Math.random() * 100 - 50;
+                    photoGroup.position.z = Math.random() * 100 - 50;
+                    photoGroup.rotation.x = Math.random() * 2 * Math.PI;
+                    photoGroup.rotation.y = Math.random() * 2 * Math.PI;
 
-                    group.add(mesh);
-                    objects.push(mesh);
+                    group.add(photoGroup);
+                    objects.push(photoGroup);
 
                     loadedCount++;
                     
@@ -564,6 +788,10 @@
         let targetRotationSpeed = 0; // Target speed for smoothing
         let lastGestureTime = Date.now();
         let lastState = STATE.TREE; // Track previous state for reverting pinch
+        let palmPosition = new THREE.Vector3(0, 0, 0); // Track palm position for rotation control
+        let lastPalmX = 0; // Track last palm X position for delta calculation
+        let groupRotation = 0; // Current group rotation angle
+        let hasActiveHand = false; // Track if hand is currently detected
 
         const gestureStatusEl = document.getElementById('gesture-status');
         function updateGestureStatus(text) {
@@ -574,6 +802,7 @@
             // Check if gestures exist and have content
             if (results.gestures && results.gestures.length > 0 && results.gestures[0] && results.gestures[0].length > 0) {
                 lastGestureTime = Date.now();
+                hasActiveHand = true;
                 const gesture = results.gestures[0][0];
                 const name = gesture.categoryName;
                 const score = gesture.score;
@@ -587,7 +816,7 @@
 
                 // console.log("Gesture:", name, score);
 
-                // Custom Pinch Detection for "Grab" (Highest Priority)
+                // Custom Pinch Detection for "Grab" (Highest Priority) and Palm Position Tracking
                 let isPinching = false;
                 if (results.landmarks.length > 0) {
                     const lm = results.landmarks[0];
@@ -601,6 +830,14 @@
                     if (distance < 0.05) {
                         isPinching = true;
                     }
+                    
+                    // Track palm position (use middle finger MCP as reference)
+                    const palm = lm[9]; // Middle finger MCP joint
+                    // Convert from MediaPipe coordinates (0-1, top-left origin) 
+                    // X: -1 to 1 (left to right), Y: -1 to 1 (bottom to top)
+                    palmPosition.x = 1 - palm.x * 2; // Normalize X: left=1, right=-1
+                    palmPosition.y = palm.y * 2 - 1; // Normalize Y
+                    palmPosition.z = 0;
                 } // Close pinch detection landmarks check
                 targetRotationSpeed = 0;
 
@@ -656,15 +893,19 @@
                     }
                 }
 
-                if (isPinching) {
+                // Check if there are any uploaded photos
+                const hasPhotos = objects.some(obj => obj.userData.isPhoto);
+                
+                if (isPinching && hasPhotos) {
                     updateGestureStatus("当前手势: 🤏 捏合 (抓取照片)");
                     if (currentState !== STATE.PHOTO) {
                         // Save previous state if not already in PHOTO
-                        if (currentState !== STATE.PHOTO) {
-                            lastState = currentState; 
-                        }
+                        lastState = currentState; 
                         transitionTo(STATE.PHOTO);
                     }
+                } else if (isPinching && !hasPhotos) {
+                    // No photos uploaded, show hint
+                    updateGestureStatus("当前手势: 🤏 捏合 (请先上传照片)");
                 } else {
                     // Not Pinching
                     if (currentState === STATE.PHOTO) {
@@ -687,6 +928,7 @@
 
             } else {
                 // No hand detected
+                hasActiveHand = false;
                 updateGestureStatus("当前手势: 未检测到手势 (默认聚合)");
                 if (currentState === STATE.PHOTO) {
                      // If hand lost while pinching, revert
@@ -740,17 +982,46 @@
             if (currentState === STATE.DISPERSED) {
                 rotationSpeed = 0; 
                 targetRotationSpeed = 0;
+                // Use palm position to control rotation
+                updateRotationWithPalm();
             } else if (currentState === STATE.TREE) {
                 // Auto spin for Tree state
                 rotationSpeed = 0; 
                 targetRotationSpeed = 0;
-                group.rotation.y += 0.2 * delta; 
+                group.rotation.y += 0.2 * delta;
+                // Update groupRotation to match current rotation for seamless state transition
+                groupRotation = group.rotation.y;
+            } else if (currentState === STATE.PHOTO) {
+                // Update groupRotation in photo mode too for seamless transition
+                groupRotation = group.rotation.y;
             }
 
             // Floating effect
             objects.forEach((obj, i) => {
                  obj.position.y += Math.sin(time + i) * 0.02;
             });
+            
+            // Animate big star (pulse and rotation)
+            if (bigStar) {
+                // Pulse effect
+                const pulseScale = 1 + Math.sin(time * 2) * 0.1;
+                bigStar.scale.setScalar(pulseScale);
+                
+                // Rotation
+                bigStar.rotation.y += delta * 0.5;
+                
+                // Position based on state
+                if (currentState === STATE.TREE) {
+                    bigStar.position.y = 8;
+                    bigStar.position.x = 0;
+                    bigStar.position.z = 0;
+                } else if (currentState === STATE.PHOTO) {
+                    // Move star out of the way in photo mode
+                    bigStar.position.x = -15;
+                    bigStar.position.y = 10;
+                    bigStar.position.z = 0;
+                }
+            }
 
             // Use our custom render function
             render();
