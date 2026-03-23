@@ -166,20 +166,26 @@
 
         // Helper to handle selective bloom
         function render() {
-            renderer.render(scene, camera);
+            // Render bloom scene (objects with BLOOM_SCENE layer)
+            scene.traverse(darkenNonBloomed);
+            bloomComposer.render();
+            scene.traverse(restoreMaterial);
+            
+            // Render final scene with bloom overlay
+            finalComposer.render();
         }
 
-        function darkenNonBloomed( obj ) {
-            if ( obj.isMesh && bloomLayer.test( obj.layers ) === false ) {
-                materials[ obj.uuid ] = obj.material;
+        function darkenNonBloomed(obj) {
+            if (obj.isMesh && bloomLayer.test(obj.layers) === false) {
+                materials[obj.uuid] = obj.material;
                 obj.material = darkMaterial;
             }
         }
 
-        function restoreMaterial( obj ) {
-            if ( materials[ obj.uuid ] ) {
-                obj.material = materials[ obj.uuid ];
-                delete materials[ obj.uuid ];
+        function restoreMaterial(obj) {
+            if (materials[obj.uuid]) {
+                obj.material = materials[obj.uuid];
+                delete materials[obj.uuid];
             }
         }
 
@@ -215,8 +221,30 @@
         // Geometries
         const sphereGeo = new THREE.SphereGeometry(0.3, 16, 16);
         const boxGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
-        // candyCaneGeo is defined below with texture
         const planeGeo = new THREE.PlaneGeometry(1.5, 1.5); // For photos
+        
+        // Star Geometry (for tree topper)
+        function createStarGeometry(outerRadius = 0.4, innerRadius = 0.15, points = 5) {
+            const shape = new THREE.Shape();
+            const angleStep = Math.PI / points;
+            
+            for (let i = 0; i < points * 2; i++) {
+                const radius = i % 2 === 0 ? outerRadius : innerRadius;
+                const angle = i * angleStep - Math.PI / 2;
+                const x = Math.cos(angle) * radius;
+                const y = Math.sin(angle) * radius;
+                
+                if (i === 0) {
+                    shape.moveTo(x, y);
+                } else {
+                    shape.lineTo(x, y);
+                }
+            }
+            shape.closePath();
+            
+            const extrudeSettings = { depth: 0.1, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 };
+            return new THREE.ExtrudeGeometry(shape, extrudeSettings);
+        }
         
         // Materials
         const greenMat = new THREE.MeshStandardMaterial({ color: COLORS.GREEN, roughness: 0.8, metalness: 0.1 });
@@ -267,9 +295,34 @@
             objects.push(mesh);
         }
 
-        for (let i = 0; i < objectCount; i++) {
+        // Create regular objects
+        for (let i = 0; i < objectCount - 1; i++) {
             createObject(i);
         }
+        
+        // Create the tree topper (large star at the top)
+        // This will be the last object and positioned at the top of the tree
+        const topperStarGeo = createStarGeometry(0.8, 0.3, 5);
+        const topperStarMat = new THREE.MeshStandardMaterial({ 
+            color: COLORS.GOLD, 
+            roughness: 0.1, 
+            metalness: 1.0,
+            emissive: COLORS.GOLD,
+            emissiveIntensity: 3.0
+        });
+        const topperStar = new THREE.Mesh(topperStarGeo, topperStarMat);
+        topperStar.userData.isTreeTopper = true;
+        topperStar.layers.enable(BLOOM_SCENE);
+        
+        // Random start position
+        topperStar.position.x = Math.random() * 100 - 50;
+        topperStar.position.y = Math.random() * 100 - 50;
+        topperStar.position.z = Math.random() * 100 - 50;
+        topperStar.rotation.x = Math.random() * 2 * Math.PI;
+        topperStar.rotation.y = Math.random() * 2 * Math.PI;
+        
+        group.add(topperStar);
+        objects.push(topperStar);
 
         // --- Calculate Target Positions ---
 
@@ -279,19 +332,28 @@
             const currentCount = objects.length; // Use actual length
             for (let i = 0; i < currentCount; i++) {
                 const target = new THREE.Object3D();
+                const obj = objects[i];
                 
-                // Spiral Cone Algorithm - Smaller and Centered
-                const height = 14; // Reduced height (was 20)
-                const y = (i / currentCount) * height - (height / 2); // Height from -7 to 7
-                const radius = ((height / 2) - y) * 0.5; // Adjusted radius to match new height
-                const angle = i * 0.5; // Spiral
-                
-                target.position.x = radius * Math.cos(angle);
-                target.position.y = y;
-                target.position.z = radius * Math.sin(angle);
-                
-                target.lookAt(new THREE.Vector3(0, y, 0));
-                target.scale.set(1, 1, 1);
+                // Check if this is the tree topper (last object)
+                if (obj.userData.isTreeTopper) {
+                    // Position at the very top of the tree
+                    target.position.set(0, 8, 0); // Top of the tree
+                    target.rotation.set(0, 0, 0);
+                    target.scale.set(2, 2, 2); // Larger scale for the topper
+                } else {
+                    // Spiral Cone Algorithm - Smaller and Centered
+                    const height = 14; // Reduced height (was 20)
+                    const y = (i / currentCount) * height - (height / 2); // Height from -7 to 7
+                    const radius = ((height / 2) - y) * 0.5; // Adjusted radius to match new height
+                    const angle = i * 0.5; // Spiral
+                    
+                    target.position.x = radius * Math.cos(angle);
+                    target.position.y = y;
+                    target.position.z = radius * Math.sin(angle);
+                    
+                    target.lookAt(new THREE.Vector3(0, y, 0));
+                    target.scale.set(1, 1, 1);
+                }
                 
                 targets.tree.push(target);
             }
@@ -318,6 +380,7 @@
 
         // 3. Photo Enlarge (One large in center, others background)
         let lastSelectedPhotoIndex = -1;
+        let currentPhotoTargetIndex = -1; // Track which photo is currently enlarged
 
         function calculatePhotoTargets() {
             targets.photo = [];
@@ -326,34 +389,37 @@
             // Filter only photo objects
             const photoIndices = objects.map((o, i) => o.userData.isPhoto ? i : -1).filter(i => i !== -1);
             
-            let targetIndex = 0;
+            let targetIndex = -1;
             
             if (photoIndices.length > 0) {
-                // Try to pick a different photo than last time
-                let availableIndices = photoIndices;
-                if (photoIndices.length > 1 && lastSelectedPhotoIndex !== -1) {
-                    availableIndices = photoIndices.filter(i => i !== lastSelectedPhotoIndex);
+                // Use current enlarged photo if exists, otherwise pick a new one
+                if (currentPhotoTargetIndex !== -1 && photoIndices.includes(currentPhotoTargetIndex)) {
+                    targetIndex = currentPhotoTargetIndex;
+                } else {
+                    // Try to pick a different photo than last time
+                    let availableIndices = photoIndices;
+                    if (photoIndices.length > 1 && lastSelectedPhotoIndex !== -1) {
+                        availableIndices = photoIndices.filter(i => i !== lastSelectedPhotoIndex);
+                    }
+                    targetIndex = availableIndices[Math.floor(Math.random() * availableIndices.length)];
+                    lastSelectedPhotoIndex = targetIndex;
+                    currentPhotoTargetIndex = targetIndex;
                 }
-                targetIndex = availableIndices[Math.floor(Math.random() * availableIndices.length)];
-                lastSelectedPhotoIndex = targetIndex;
             } else {
-                // No photos uploaded, just pick random object
-                targetIndex = Math.floor(Math.random() * currentCount);
+                // No photos uploaded - don't show anything in center, keep all dispersed
+                targetIndex = -1;
             }
 
             // Calculate inverse rotation to keep photo facing camera regardless of group rotation
-            // We want the photo to be at World Position (0, 0, 20)
             const inverseAngle = -group.rotation.y;
 
             for (let i = 0; i < currentCount; i++) {
                 const target = new THREE.Object3D();
+                const obj = objects[i];
                 
-                if (i === targetIndex) {
+                // Only enlarge if this is a photo object AND it's the selected target
+                if (i === targetIndex && obj.userData.isPhoto) {
                     // Center and Enlarge ONLY the selected photo
-                    // Calculate local position that results in World (0, 0, 20)
-                    // x' = x*cos(a) + z*sin(a)
-                    // z' = -x*sin(a) + z*cos(a)
-                    // with world x=0, z=18 (Distance 6 from camera at 24)
                     target.position.x = 18 * Math.sin(inverseAngle);
                     target.position.y = 0;
                     target.position.z = 18 * Math.cos(inverseAngle);
@@ -362,13 +428,10 @@
                     target.rotation.set(0, inverseAngle, 0); 
                     
                     // Smart Scale Calculation to fit screen
-                    // Visible height at z=18 (dist=6) is approx 7 units.
-                    // Base height is 1.5. Max scale approx 4.5.
-                    // Check aspect ratio to ensure it fits width too.
-                    let scale = 3.5; // Default safe scale
+                    let scale = 3.5;
                     
-                    if (objects[i].userData.isPhoto && objects[i].geometry && objects[i].geometry.parameters) {
-                        const params = objects[i].geometry.parameters;
+                    if (obj.geometry && obj.geometry.parameters) {
+                        const params = obj.geometry.parameters;
                         const aspect = params.width / params.height;
                         const screenAspect = camera.aspect;
                         
@@ -383,14 +446,11 @@
                         const scaleW = maxW / params.width;
                         
                         scale = Math.min(scaleH, scaleW);
-                    } else {
-                        // For non-photo objects (spheres/boxes), keep a standard size
-                        scale = 3.0;
                     }
                     
                     target.scale.set(scale, scale, scale);
                 } else {
-                    // Keep background items in their ORIGINAL dispersed positions
+                    // Non-photo objects and background photos stay dispersed
                     const dispersedTarget = targets.dispersed[i];
                     if (dispersedTarget) {
                         target.position.copy(dispersedTarget.position);
@@ -656,8 +716,31 @@
                     }
                 }
 
+                // Check for rotation gesture (hand tilted left or right)
+                let isRotating = false;
+                let rotationDirection = 0; // -1 for left, 1 for right
+                
+                if (results.landmarks.length > 0) {
+                    const lm = results.landmarks[0];
+                    const wrist = lm[0];
+                    const middleTip = lm[12];
+                    const indexTip = lm[8];
+                    
+                    // Calculate hand tilt based on wrist to middle finger tip vector
+                    const handVectorX = middleTip.x - wrist.x;
+                    const handVectorY = middleTip.y - wrist.y;
+                    
+                    // Check if hand is tilted significantly left or right
+                    // Also check if fingers are extended (not a fist)
+                    if (isCustomOpen && Math.abs(handVectorX) > 0.15) {
+                        isRotating = true;
+                        rotationDirection = handVectorX > 0 ? 1 : -1; // Right tilt = rotate right, Left tilt = rotate left
+                    }
+                }
+
                 if (isPinching) {
                     updateGestureStatus("当前手势: 🤏 捏合 (抓取照片)");
+                    targetRotationSpeed = 0;
                     if (currentState !== STATE.PHOTO) {
                         // Save previous state if not already in PHOTO
                         if (currentState !== STATE.PHOTO) {
@@ -665,19 +748,26 @@
                         }
                         transitionTo(STATE.PHOTO);
                     }
+                } else if (isRotating && currentState !== STATE.PHOTO) {
+                    // Rotation gesture - rotate the view
+                    updateGestureStatus("当前手势: 👋 旋转视角");
+                    targetRotationSpeed = rotationDirection * 2.0; // Set target rotation speed
+                    // Keep current state (tree or dispersed) while rotating
                 } else {
-                    // Not Pinching
+                    // Not Pinching and Not Rotating
+                    targetRotationSpeed = 0;
                     if (currentState === STATE.PHOTO) {
                         // Release -> Revert
                         updateGestureStatus("当前手势: 松开 (还原)");
+                        currentPhotoTargetIndex = -1; // Reset photo target when releasing
                         transitionTo(lastState);
                     } else {
                         // Standard Gestures
                         // Accept MediaPipe "Open_Palm" OR Custom 3+ fingers extended
                         if (name === 'Open_Palm' || isCustomOpen) {
-                    updateGestureStatus("当前手势: 🖐 张开手掌 (散开)");
-                    transitionTo(STATE.DISPERSED);
-                } else {
+                            updateGestureStatus("当前手势: 🖐 张开手掌 (散开)");
+                            transitionTo(STATE.DISPERSED);
+                        } else {
                             // Default to Tree for Closed_Fist OR any other unknown gesture/no gesture
                             updateGestureStatus("当前手势: 默认/握拳 (聚合)");
                             transitionTo(STATE.TREE);
@@ -737,14 +827,20 @@
             }
 
             // Global Rotation (Hand control or Auto spin)
-            if (currentState === STATE.DISPERSED) {
-                rotationSpeed = 0; 
-                targetRotationSpeed = 0;
+            // Smoothly interpolate rotation speed
+            rotationSpeed += (targetRotationSpeed - rotationSpeed) * 5 * delta;
+            
+            // Apply rotation based on hand gesture or auto spin
+            if (Math.abs(rotationSpeed) > 0.01) {
+                // Hand-controlled rotation
+                group.rotation.y += rotationSpeed * delta;
             } else if (currentState === STATE.TREE) {
-                // Auto spin for Tree state
-                rotationSpeed = 0; 
+                // Auto spin for Tree state when no hand rotation
+                rotationSpeed = 0;
                 targetRotationSpeed = 0;
-                group.rotation.y += 0.2 * delta; 
+                group.rotation.y += 0.2 * delta;
+            } else {
+                rotationSpeed = 0;
             }
 
             // Floating effect
